@@ -1498,20 +1498,52 @@ type witness =
   ; conj : t list
   }
 
+type origin =
+  | Input_eq
+  | Slack_eq
+  | Derived
+;;
+
+let divide_tagged_system_by_int d (conj : (origin * t) list) : (origin * t) list =
+  let d = Z.abs d in
+  if Z.equal d Z.one
+  then conj
+  else (
+    let divided = List.map (fun (o, c) -> o, divide_constraint_by_int d c) conj in
+    if List.for_all (fun (_, c) -> Option.is_some c) divided
+    then List.filter_map (fun (o, c) -> Option.map (fun c -> o, c) c) divided
+    else conj)
+;;
+
 let eliminate_one_var conj varname subst p l =
   let open NondeterministicMonad in
-  let eqs = List.filter_map (find_var_and_coeff varname) conj in
-  match eqs with
+  let candidates =
+    List.filter_map
+      (fun ((_, constr) as tagged) ->
+         match find_var_and_coeff varname constr with
+         | None -> None
+         | Some (coeff, tau, const) -> Some (tagged, coeff, tau, const))
+      conj
+  in
+  match candidates with
   | [] -> return (conj, subst, p, l, None)
-  | eqs ->
-    let* coeff, tau, const = List.to_seq eqs in
+  | _ ->
+    let inputs =
+      List.filter (fun ((o, _), _, _, _) -> o = Input_eq) candidates
+    in
+    let choices =
+      match inputs with
+      | first :: _ -> Seq.return first
+      | [] -> List.to_seq candidates
+    in
+    let* _tagged, coeff, tau, const = choices in
     let pivot = { var = name varname; coeff; tau; rhs = const } in
     let p = l in
     let l = coeff in
     let slacks =
       slack_vars_in_poly tau |> List.filter (fun key -> not (Map.mem subst key))
     in
-    let mod_phi = get_mod_phi_of_system conj in
+    let mod_phi = get_mod_phi_of_system (List.map snd conj) in
     let possible_vals = first_n_numbers Z.(Z.abs coeff * mod_phi) in
     let* subst =
       if slacks = []
@@ -1529,11 +1561,12 @@ let eliminate_one_var conj varname subst p l =
     in
     let conj =
       conj
-      |> List.map (fun constr ->
-        multiply_constraint_by_int coeff constr
-        |> substitute_vigorous_constraint varname coeff (tau, const))
-      |> divide_system_by_int p
-      |> fun x -> Rel (Div (Z.abs coeff), tau, const) :: x
+      |> List.map (fun (o, constr) ->
+        ( o
+        , multiply_constraint_by_int coeff constr
+          |> substitute_vigorous_constraint varname coeff (tau, const) ))
+      |> divide_tagged_system_by_int p
+      |> fun x -> (Derived, Rel (Div (Z.abs coeff), tau, const)) :: x
     in
     return (conj, subst, p, l, Some pivot)
 ;;
@@ -1636,20 +1669,16 @@ let eliminate_flat_system_witnesses (conjs : t list) (elim_vars : atom list)
   =
   let open NondeterministicMonad in
   let introduce_slacks conjs =
-    let slack_vars = ref [] in
     let gensym = Utils.gensym in
-    let new_conjs =
-      List.map
-        (function
-          | Rel (Leq, poly, c) ->
-            let y = gensym ~prefix:slack_prefix () in
-            let poly' = Map.set poly ~key:(Var y) ~data:Z.one in
-            slack_vars := y :: !slack_vars;
-            Rel (Eq, poly', c)
-          | other -> other)
-        conjs
-    in
-    new_conjs
+    List.map
+      (function
+        | Rel (Leq, poly, c) ->
+          let y = gensym ~prefix:slack_prefix () in
+          let poly' = Map.set poly ~key:(Var y) ~data:Z.one in
+          Slack_eq, Rel (Eq, poly', c)
+        | (Rel (_, _, _) as constr) -> Input_eq, constr
+        | other -> Input_eq, other)
+      conjs
   in
   let conj_list = introduce_slacks conjs in
   let rec eliminate_all subst conj p l pivots = function
@@ -1666,6 +1695,7 @@ let eliminate_flat_system_witnesses (conjs : t list) (elim_vars : atom list)
   let* branch, subst, pivots =
     eliminate_all Map.empty conj_list Z.one Z.one [] elim_vars
   in
+  let branch = List.map snd branch in
   let branch =
     List.map
       (function
@@ -2052,7 +2082,7 @@ let%test_module "gaussqe (IR)" =
                  [ Rel (Eq, poly [ Var "x0", -1 ], Z.of_int (-55))
                  ; Rel (Eq, poly [ Var "x0", 4; Var "x1", -1 ], Z.of_int 217)
                  ])));
-      [%expect {| (((-1x1 =(mod 4) 217) & (-1x1 = -3)) | (1x1 = 3)) |}]
+      [%expect {| (1x1 = 3) |}]
     ;;
 
     let%expect_test "simpl_quantifiers: two vars, unique solution" =
@@ -2076,7 +2106,7 @@ let%test_module "gaussqe (IR)" =
                  [ Rel (Eq, poly [ Var "x0", 1 ], Z.of_int 6)
                  ; Rel (Eq, poly [ Var "x0", -4; Var "x1", 1 ], Z.of_int 29)
                  ])));
-      [%expect {| (((1x1 =(mod 4) 29) & (-1x1 = -53)) | (1x1 = 53)) |}]
+      [%expect {| (1x1 = 53) |}]
     ;;
 
     let%expect_test "simpl_quantifiers: free var on rhs" =
@@ -2104,7 +2134,7 @@ let%test_module "gaussqe (IR)" =
       in
       Format.printf "%a@." pp (simpl_quantifiers ir);
       [%expect
-        {| ((1pow2(x1) + 1pow2(x2) = 12) | (1pow2(x1) + 1pow2(x2) <= 12) | (1pow2(x1) + 1pow2(x2) <= 12) | (-1pow2(x1) + -1pow2(x2) <= -12)) |}]
+        {| ((1pow2(x1) + 1pow2(x2) <= 12) | (-1pow2(x1) + -1pow2(x2) <= -12)) |}]
     ;;
 
     let%expect_test "a conjunction with a disjunct is not a gauss system" =
