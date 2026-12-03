@@ -636,7 +636,7 @@ let rec qelim_bound_exceeded ir =
   | _ -> false
 ;;
 
-(* The integer bindings of a solver model, as [Ir.eval_ground] and the pivot
+(* The integer bindings of a solver model, as [Ilep.eval_ground] and the pivot
    recovery below read them. *)
 let model_subst (model : Model.t) : (string, Z.t) Map.t =
   Map.fold model ~init:Map.empty ~f:(fun ~key ~data acc ->
@@ -652,11 +652,11 @@ let model_subst (model : Model.t) : (string, Z.t) Map.t =
    [model] already has -- the branch reached through the opaque parts of the
    system then is not the one the model satisfies, and another witness is
    tried. *)
-let recover_witness_values ~model subst (w : Ir.witness) : (string * Z.t) list option =
+let recover_witness_values ~model subst (w : Ilep.witness) : (string * Z.t) list option =
   let rec loop subst values = function
     | [] -> Some (List.rev values)
-    | (p : Ir.pivot) :: tl ->
-      (match Ir.eval_polynom subst p.tau with
+    | (p : Ilep.pivot) :: tl ->
+      (match Ilep.eval_polynom subst p.tau with
        | None -> None
        | Some tau ->
          let free = Z.sub p.rhs tau in
@@ -679,11 +679,11 @@ let recover_witness_values ~model subst (w : Ir.witness) : (string * Z.t) list o
    dropped together with its witness. [None] means no witness fits: the caller
    must then answer without a model, not keep the defaults [construct_model]
    assigns to the variables the elimination removed. *)
-let recover_model_opt (model : Model.t) (witnesses : Ir.witness list) : Model.t option =
+let recover_model_opt (model : Model.t) (witnesses : Ilep.witness list) : Model.t option =
   let from_model = model_subst model in
   let rec try_witnesses = function
     | [] -> None
-    | (w : Ir.witness) :: tl ->
+    | (w : Ilep.witness) :: tl ->
       let subst =
         let with_slacks =
           Map.fold w.slacks ~init:from_model ~f:(fun ~key ~data acc ->
@@ -692,7 +692,7 @@ let recover_model_opt (model : Model.t) (witnesses : Ir.witness list) : Model.t 
         Map.fold w.residues ~init:with_slacks ~f:(fun ~key ~data acc ->
           Map.set acc ~key ~data)
       in
-      (match Ir.eval_ground_system subst w.conj with
+      (match Ilep.eval_ground_system subst w.conj with
        | Some true ->
          (match recover_witness_values ~model:from_model subst w with
           | None -> try_witnesses tl
@@ -750,9 +750,9 @@ let rec check_sat ?(verbose = false) (tys : Model.tys) ast : rez =
       else begin
         let ir, witnesses =
           if config.simpl_free_vars
-          then Ir.simpl_free_vars_with_witnesses ir
+          then Ilep.simpl_free_vars_with_witnesses ir
           else if config.simpl_quantifier_elim
-          then Ir.simpl_quantifiers_with_witnesses ir
+          then Ilep.simpl_quantifiers_with_witnesses ir
           else ir, []
         in
         match ir with

@@ -12,6 +12,7 @@
   Nfa
   NfaCollection
   Ir
+  Ilep
   Simpl_alpha
   Overapprox
   Underapprox
