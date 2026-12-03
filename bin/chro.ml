@@ -656,7 +656,7 @@ let recover_witness_values ~model subst (w : Ilep.witness) : (string * Z.t) list
   let rec loop subst values = function
     | [] -> Some (List.rev values)
     | (p : Ilep.pivot) :: tl ->
-      (match Ilep.eval_polynom subst p.tau with
+      (match Ilep.eval_poly (Ilep.values_of_names subst) p.tau with
        | None -> None
        | Some tau ->
          let free = Z.sub p.rhs tau in
@@ -692,7 +692,7 @@ let recover_model_opt (model : Model.t) (witnesses : Ilep.witness list) : Model.
         Map.fold w.residues ~init:with_slacks ~f:(fun ~key ~data acc ->
           Map.set acc ~key ~data)
       in
-      (match Ilep.eval_ground_system subst w.conj with
+      (match Ilep.eval_ground_system (Ilep.values_of_names subst) w.conj with
        | Some true ->
          (match recover_witness_values ~model:from_model subst w with
           | None -> try_witnesses tl
