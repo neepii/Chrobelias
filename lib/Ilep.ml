@@ -110,7 +110,7 @@ let constrs_to_ir (conjs : constr list) : Ir.t option =
 ;;
 
 (* [subst] as the pivot recovery builds it: names to values. *)
-let values_of_names (subst : (string, Z.t) Map.t) : values =
+let values_of_subst (subst : (string, Z.t) Map.t) : values =
   Map.fold subst ~init:Map.empty ~f:(fun ~key ~data acc ->
     Map.set acc ~key:(Var key) ~data)
 ;;
@@ -119,7 +119,7 @@ let values_of_names (subst : (string, Z.t) Map.t) : values =
 (* Slacks, residues                                                   *)
 (* ------------------------------------------------------------------ *)
 
-let get_mod_phi_of_system (conj : constr list) =
+let mod_phi (conj : constr list) =
   List.fold_left
     (fun acc constr ->
       match constr.rel with
@@ -129,7 +129,7 @@ let get_mod_phi_of_system (conj : constr list) =
     conj
 ;;
 
-let first_n_numbers z =
+let first_n z =
   let rec aux i () = if Z.geq i z then Seq.Nil else Seq.Cons (i, aux Z.(i + one)) in
   aux Z.zero
 ;;
@@ -151,11 +151,11 @@ let find_var_and_coeff varname (constr : constr) =
   | _ -> None
 ;;
 
-let var_exists varname conj =
+let occurs_in varname conj =
   List.exists (fun constr -> not (Z.equal (coeff_of_var varname constr.poly) Z.zero)) conj
 ;;
 
-let residue_guessable varname conj =
+let residue_var varname conj =
   let appears = ref false in
   let ok =
     List.for_all
@@ -184,7 +184,7 @@ let slack_vars_in_poly =
 (* Constraint arithmetic                                              *)
 (* ------------------------------------------------------------------ *)
 
-let apply_operation_to_constraint op (constr : constr) =
+let map_constr op (constr : constr) =
   { rel =
       (match constr.rel with
        | Div d -> Div (Z.abs (op d))
@@ -194,9 +194,9 @@ let apply_operation_to_constraint op (constr : constr) =
   }
 ;;
 
-let multiply_constraint_by_int coeff = apply_operation_to_constraint (Z.mul coeff)
+let multiply_constr coeff = map_constr (Z.mul coeff)
 
-let divide_constraint_by_int d (constr : constr) : constr option =
+let divide_constr d (constr : constr) : constr option =
   let d = Z.abs d in
   let exact x = Z.equal (Z.rem x d) Z.zero in
   let modulus_ok =
@@ -220,16 +220,16 @@ let divide_constraint_by_int d (constr : constr) : constr option =
       }
 ;;
 
-let divide_system_by_int d (conj : constr list) : constr list =
+let divide_system d (conj : constr list) : constr list =
   let d = Z.abs d in
   if Z.equal d Z.one
   then conj
   else (
-    let divided = List.map (divide_constraint_by_int d) conj in
+    let divided = List.map (divide_constr d) conj in
     if List.for_all Option.is_some divided then List.filter_map Fun.id divided else conj)
 ;;
 
-let substitute_vigorous_constraint varname coeff (tau_poly, tau_const) (constr : constr) =
+let vigorous_subst varname coeff (tau_poly, tau_const) (constr : constr) =
   match Map.find constr.poly (Var varname) with
   | None -> constr
   | Some b when not (Z.equal (Z.rem b coeff) Z.zero) -> constr
@@ -271,14 +271,14 @@ type origin =
   | Derived
 ;;
 
-let divide_tagged_system_by_int d (conj : (origin * constr) list)
+let divide_tagged_system d (conj : (origin * constr) list)
   : (origin * constr) list
   =
   let d = Z.abs d in
   if Z.equal d Z.one
   then conj
   else (
-    let divided = List.map (fun (o, c) -> o, divide_constraint_by_int d c) conj in
+    let divided = List.map (fun (o, c) -> o, divide_constr d c) conj in
     if List.for_all (fun (_, c) -> Option.is_some c) divided
     then List.filter_map (fun (o, c) -> Option.map (fun c -> o, c) c) divided
     else conj)
@@ -313,8 +313,8 @@ let eliminate_one_var conj varname subst p l =
     let slacks =
       slack_vars_in_poly tau |> List.filter (fun key -> not (Map.mem subst key))
     in
-    let mod_phi = get_mod_phi_of_system (List.map snd conj) in
-    let possible_vals = first_n_numbers Z.(Z.abs coeff * mod_phi) in
+    let mod_phi = mod_phi (List.map snd conj) in
+    let possible_vals = first_n Z.(Z.abs coeff * mod_phi) in
     let* subst =
       if slacks = []
       then return subst
@@ -333,9 +333,9 @@ let eliminate_one_var conj varname subst p l =
       conj
       |> List.map (fun (o, constr) ->
         ( o
-        , multiply_constraint_by_int coeff constr
-          |> substitute_vigorous_constraint var coeff (tau, const) ))
-      |> divide_tagged_system_by_int p
+        , multiply_constr coeff constr
+          |> vigorous_subst var coeff (tau, const) ))
+      |> divide_tagged_system p
       |> fun x -> (Derived, { rel = Div (Z.abs coeff); poly = tau; rhs = const }) :: x
     in
     return (conj, subst, p, l, Some pivot)
@@ -408,12 +408,12 @@ let eval_ground_system (subst : values) (conj : constr list) : bool option =
   loop false conj
 ;;
 
-let is_gauss_system (conj : constr list) =
+let is_linear_system (conj : constr list) =
   List.for_all (fun constr -> match constr.rel with Div _ -> false | _ -> true) conj
 ;;
 
 (* Every branch carries the record of the eliminations that produced it. *)
-let eliminate_flat_system_witnesses (conj_list : constr list) (elim_vars : atom list)
+let gauss_qe (conj_list : constr list) (elim_vars : atom list)
   : witness Seq.t
   =
   let open NondeterministicMonad in
@@ -470,12 +470,12 @@ let eliminate_flat_system_witnesses (conj_list : constr list) (elim_vars : atom 
       branch
   in
   let branch = List.map (subst_constr subst) branch in
-  let mod_phi = get_mod_phi_of_system branch in
-  let possible_vals = first_n_numbers mod_phi in
+  let mod_phi = mod_phi branch in
+  let possible_vals = first_n mod_phi in
   (* Lines 19-21: a residue for every eliminated variable that still occurs. *)
   let rec loop env phi = function
     | [] -> return env
-    | Ir.Var key :: tl when residue_guessable key phi ->
+    | Ir.Var key :: tl when residue_var key phi ->
       let* data = possible_vals in
       let env = Map.set env ~key ~data in
       loop env phi tl
@@ -491,19 +491,19 @@ let eliminate_flat_system_witnesses (conj_list : constr list) (elim_vars : atom 
   return { pivots; slacks = subst; residues = env; conj }
 ;;
 
-let eliminate_linear_atoms_witnesses (conjs : constr list) (elim_vars : atom list)
+let gauss_qe_on_linear (conjs : constr list) (elim_vars : atom list)
   : witness Seq.t
   =
-  if is_gauss_system conjs
-  then eliminate_flat_system_witnesses conjs elim_vars
+  if is_linear_system conjs
+  then gauss_qe conjs elim_vars
   else
     Seq.return { pivots = []; slacks = Map.empty; residues = Map.empty; conj = conjs }
 ;;
 
-let eliminate_linear_atoms_branches (conjs : constr list) (elim_vars : atom list) =
+let gauss_qe_branches (conjs : constr list) (elim_vars : atom list) =
   Seq.map
     (fun (w : witness) -> w.conj)
-    (eliminate_linear_atoms_witnesses conjs elim_vars)
+    (gauss_qe_on_linear conjs elim_vars)
 ;;
 
 let conjuncts_of = function
@@ -519,14 +519,14 @@ let eliminate_existence_quantifier_branches (ir : t) : constr list Seq.t option 
     (match conjuncts_of body with
      | Some conjs ->
        (match constrs_of_ir conjs with
-        | Some conjs when is_gauss_system conjs ->
-          Some (eliminate_linear_atoms_branches conjs elim_vars)
+        | Some conjs when is_linear_system conjs ->
+          Some (gauss_qe_branches conjs elim_vars)
         | Some _ | None -> None)
      | None -> None)
   | _ -> None
 ;;
 
-let branches_to_formula (branches : constr list Seq.t) =
+let dnf_of_branches (branches : constr list Seq.t) =
   let rec loop acc branches =
     match branches () with
     | Seq.Nil -> lor_ acc
@@ -546,10 +546,10 @@ let eliminate_existence_quantifier : t -> t =
   fun ir ->
   match eliminate_existence_quantifier_branches ir with
   | None -> ir
-  | Some branches -> branches_to_formula branches
+  | Some branches -> dnf_of_branches branches
 ;;
 
-let branches_to_formula_with_witnesses (branches : witness Seq.t) : t * witness list =
+let dnf_of_branches_with_witnesses (branches : witness Seq.t) : t * witness list =
   let rec loop acc ws branches =
     match branches () with
     | Seq.Nil -> lor_ acc, List.rev ws
@@ -566,13 +566,13 @@ let branches_to_formula_with_witnesses (branches : witness Seq.t) : t * witness 
 ;;
 
 let eliminate_linear_atoms (conjs : constr list) (atoms : atom list) : t =
-  branches_to_formula (eliminate_linear_atoms_branches conjs atoms)
+  dnf_of_branches (gauss_qe_branches conjs atoms)
 ;;
 
 let eliminate_linear_atoms_with_witnesses (conjs : constr list) (atoms : atom list)
   : t * witness list
   =
-  branches_to_formula_with_witnesses (eliminate_linear_atoms_witnesses conjs atoms)
+  dnf_of_branches_with_witnesses (gauss_qe_on_linear conjs atoms)
 ;;
 
 let simpl_quantifiers ir =
@@ -587,7 +587,7 @@ let simpl_quantifiers ir =
         (match conjuncts_of x with
          | Some conjs ->
            (match constrs_of_ir conjs with
-            | Some conjs when is_gauss_system conjs ->
+            | Some conjs when is_linear_system conjs ->
               let dnf = eliminate_existence_quantifier (Exists (elim_atoms, x)) in
               if keep_atoms = [] then dnf else exists keep_atoms dnf
             | Some _ | None -> exists atoms (aux x))
@@ -613,7 +613,7 @@ let eliminate_free_vars (ir : t) =
       (match linear_fv (land_ conjs) with
        | atoms ->
          (match constrs_of_ir conjs with
-          | Some conv when is_gauss_system conv -> eliminate_linear_atoms conv atoms
+          | Some conv when is_linear_system conv -> eliminate_linear_atoms conv atoms
           | Some _ | None -> ir))
     | Rel (_, _, _) as r ->
       (match linear_fv r with
@@ -640,7 +640,7 @@ let simpl_quantifiers_with_witnesses (ir : t) : t * witness list =
     (match elim_atoms, conjuncts_of x with
      | _ :: _, Some conjs ->
        (match constrs_of_ir conjs with
-        | Some conv when is_gauss_system conv ->
+        | Some conv when is_linear_system conv ->
           let ir, ws = eliminate_linear_atoms_with_witnesses conv elim_atoms in
           (if keep_atoms = [] then ir else exists keep_atoms ir), ws
         | Some _ | None -> simpl_quantifiers ir, [])
@@ -658,7 +658,7 @@ let rec simpl_free_vars_with_witnesses (ir : t) : t * witness list =
      | [] -> eliminate_free_vars ir, []
      | atoms ->
        (match constrs_of_ir conjs with
-        | Some conv when is_gauss_system conv ->
+        | Some conv when is_linear_system conv ->
           eliminate_linear_atoms_with_witnesses conv atoms
         | Some _ | None -> ir, []))
   | Rel (_, _, _) as r ->
@@ -704,14 +704,14 @@ let%test_module "gaussqe (Ilep)" =
         |}]
     ;;
 
-    let%expect_test "var_exists" =
+    let%expect_test "occurs_in" =
       let ph =
         [ constr Eq (poly [ Var "x", 2; Var "y", 1 ]) 1
         ; constr Eq (poly [ Var "x", 1; Var "y", 2; Var "z", 1 ]) 3
         ; constr Eq (poly [ Var "y", 1; Var "z", 2 ]) 3
         ]
       in
-      List.iter (fun v -> Format.printf "%b@." (var_exists v ph)) [ "y"; "x"; "z"; "q" ];
+      List.iter (fun v -> Format.printf "%b@." (occurs_in v ph)) [ "y"; "x"; "z"; "q" ];
       [%expect
         {|
         true
@@ -765,7 +765,7 @@ let%test_module "gaussqe (Ilep)" =
         |}]
     ;;
 
-    let%expect_test "divide_constraint_by_int" =
+    let%expect_test "divide_constr" =
       let show_opt = function
         | Some constr ->
           (match constr_to_ir constr with
@@ -775,15 +775,15 @@ let%test_module "gaussqe (Ilep)" =
       in
       (* 2 | (4z - 6) *)
       show_opt
-        (divide_constraint_by_int
+        (divide_constr
            (Z.of_int 2)
            (constr (Div (Z.of_int 4)) (poly [ Var "z", 2 ]) (-6)));
       (* (4x - 6 = 0) / 2 *)
       show_opt
-        (divide_constraint_by_int (Z.of_int 2) (constr Eq (poly [ Var "x", 4 ]) (-6)));
+        (divide_constr (Z.of_int 2) (constr Eq (poly [ Var "x", 4 ]) (-6)));
       (* (4x - 6 = 0) / 3 : not exact, so nothing is divided *)
       show_opt
-        (divide_constraint_by_int (Z.of_int 3) (constr Eq (poly [ Var "x", 4 ]) (-6)));
+        (divide_constr (Z.of_int 3) (constr Eq (poly [ Var "x", 4 ]) (-6)));
       [%expect {|
         (1z =(mod 2) -3)
         (2x = -3)
@@ -887,7 +887,7 @@ let%test_module "gaussqe (Ilep)" =
     ;;
 
     let%expect_test "eval_ground" =
-      let subst = values_of_names (Map.of_alist_exn [ "x", Z.of_int 3; "y", Z.of_int (-1) ]) in
+      let subst = values_of_subst (Map.of_alist_exn [ "x", Z.of_int 3; "y", Z.of_int (-1) ]) in
       let decide constr =
         match eval_constr subst constr with
         | Some true -> "true"
