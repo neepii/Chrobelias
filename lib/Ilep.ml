@@ -18,10 +18,6 @@ module NondeterministicMonad = struct
   let ( let* ) = bind
 end
 
-(* ------------------------------------------------------------------ *)
-(* Parametric terms                                                    *)
-(* ------------------------------------------------------------------ *)
-
 (** What the algorithm refuses to eliminate: a linear variable, [base ** x],
     or (T6) [x mod base ** y]. Coefficients live in the enclosing {!poly}. *)
 type param =
@@ -115,10 +111,6 @@ let values_of_subst (subst : (string, Z.t) Map.t) : values =
     Map.set acc ~key:(Var key) ~data)
 ;;
 
-(* ------------------------------------------------------------------ *)
-(* Slacks, residues                                                   *)
-(* ------------------------------------------------------------------ *)
-
 let mod_phi (conj : constr list) =
   List.fold_left
     (fun acc constr ->
@@ -179,10 +171,6 @@ let slack_vars_in_poly =
   in
   Map.fold ~init:[] ~f:check_atom
 ;;
-
-(* ------------------------------------------------------------------ *)
-(* Constraint arithmetic                                              *)
-(* ------------------------------------------------------------------ *)
 
 let map_constr op (constr : constr) =
   { rel =
@@ -246,10 +234,6 @@ let vigorous_subst varname coeff (tau_poly, tau_const) (constr : constr) =
     in
     { constr with poly = poly'; rhs = Z.(constr.rhs - (factor * tau_const)) }
 ;;
-
-(* ------------------------------------------------------------------ *)
-(* Witnesses                                                          *)
-(* ------------------------------------------------------------------ *)
 
 type pivot =
   { var : string
@@ -960,6 +944,161 @@ let%test_module "gaussqe (Ilep)" =
       [%expect {|
         ((2x + -1y = 3) & ((1x = 0) | (1pow2(z) <= 1)))
         witnesses=0
+        |}]
+    ;;
+
+    let%expect_test "Remark 8: one input equality beats several slack equalities" =
+      (* Remark 8: the pivot is the input equality, not a slack one. *)
+      let conj =
+        [ (Input_eq, constr Eq (poly [ Var "x", 1 ]) 0)
+        ; (Slack_eq, constr Eq (poly [ Var "x", 1; Var "_slack_1", 1 ]) 1)
+        ; (Slack_eq, constr Eq (poly [ Var "x", 1; Var "_slack_2", 1 ]) 2)
+        ]
+      in
+      let branches =
+        eliminate_one_var conj (Ir.Var "x") Map.empty Z.one Z.one |> List.of_seq
+      in
+      Format.printf "branches=%d@." (List.length branches);
+      List.iter
+        (fun (_, _, _, _, pivot) ->
+           match pivot with
+           | None -> Format.printf "pivot=none@."
+           | Some p ->
+             Format.printf
+               "pivot var=%s coeff=%s tau=[%a] rhs=%s@."
+               p.var
+               (Z.to_string p.coeff)
+               pp_poly
+               p.tau
+               (Z.to_string p.rhs))
+        branches;
+      [%expect {|
+        branches=1
+        pivot var=x coeff=1 tau=[] rhs=0
+        |}]
+    ;;
+
+    let%expect_test "Remark 8: 10^4 pivot branches collapse to one" =
+      (* 4 vars x (1 input eq + 9 inequalities): 10^4 branches without Remark 8, 1 with. *)
+      let vars = [ Var "x0", 0; Var "x1", 1; Var "x2", 2; Var "x3", 3 ] in
+      let atoms = [ Ir.Var "x0"; Ir.Var "x1"; Ir.Var "x2"; Ir.Var "x3" ] in
+      let input_eq (v, i) = constr Eq (poly [ v, 1 ]) i in
+      let lower_bound (v, _) = constr Leq (poly [ v, -1 ]) 0 in
+      let upper_bounds (v, i) =
+        List.init 8 (fun j -> constr Leq (poly [ v, 1 ]) (i + j))
+      in
+      let conjs =
+        List.concat_map
+          (fun pair -> input_eq pair :: lower_bound pair :: upper_bounds pair)
+          vars
+      in
+      let branches =
+        gauss_qe_branches conjs atoms |> List.of_seq
+      in
+      Format.printf "branches=%d@." (List.length branches);
+      [%expect {| branches=1 |}]
+    ;;
+
+    let%expect_test "a pivot with an assigned and an unassigned slack" =
+      (* tau of the pivot has two slacks; _slack_1 is already in subst, so only
+         _slack_2 is guessed. Re-guessing _slack_1 would overwrite its value 5. *)
+      let conj =
+        [ ( Slack_eq
+          , constr Eq (poly [ Var "x", 1; Var "_slack_1", 1; Var "_slack_2", 1 ]) 0 )
+        ; (Input_eq, constr (Div (Z.of_int 2)) (poly [ Var "z", 1 ]) 0)
+        ]
+      in
+      let subst = Map.of_alist_exn [ "_slack_1", Z.of_int 5 ] in
+      let branches =
+        eliminate_one_var conj (Ir.Var "x") subst Z.one Z.one |> List.of_seq
+      in
+      Format.printf "branches=%d@." (List.length branches);
+      List.iter
+        (fun (_, subst, _, _, _) ->
+           Format.printf
+             "_slack_1=%s _slack_2=%s@."
+             (Z.to_string (Map.find_exn subst "_slack_1"))
+             (Z.to_string (Map.find_exn subst "_slack_2")))
+        branches;
+      [%expect {|
+        branches=2
+        _slack_1=5 _slack_2=0
+        _slack_1=5 _slack_2=1
+        |}]
+    ;;
+
+    let%expect_test "slack guesses are exactly [0, |a|*mod(phi)-1]" =
+      (* Pivot coeff a = 3, mod(phi) = 4 (one divisibility of modulus 4): the
+         guessed slack must range over exactly 12 values 0..11. *)
+      let a = 3 in
+      let m = 4 in
+      let conj =
+        [ constr Leq (poly [ Var "x", a ]) 0
+        ; constr (Div (Z.of_int m)) (poly [ Var "z", 1 ]) 0
+        ]
+      in
+      let vals =
+        gauss_qe conj [ Ir.Var "x" ] |> List.of_seq
+        |> List.map (fun (w : witness) ->
+          match Map.to_alist w.slacks with
+          | [ (_, v) ] -> v
+          | _ -> failwith "expected exactly one guessed slack")
+        |> List.sort Z.compare
+      in
+      Format.printf
+        "count=%d min=%s max=%s@."
+        (List.length vals)
+        (Z.to_string (List.hd vals))
+        (Z.to_string (List.hd (List.rev vals)));
+      Format.printf "values=%s@." (String.concat "," (List.map Z.to_string vals));
+      [%expect {|
+        count=12 min=0 max=11
+        values=0,1,2,3,4,5,6,7,8,9,10,11
+        |}]
+    ;;
+
+    let%expect_test "mod(psi) is a multiple of mod(phi)" =
+      let conj =
+        [ constr Leq (poly [ Var "x", 3 ]) 0
+        ; constr (Div (Z.of_int 4)) (poly [ Var "z", 1 ]) 0
+        ]
+      in
+      let out_mods =
+        gauss_qe conj [ Ir.Var "x" ] |> List.of_seq
+        |> List.map (fun (w : witness) -> mod_phi w.conj)
+        |> List.sort_uniq Z.compare
+      in
+      Format.printf
+        "input mod=%s outputs=[%s]@."
+        (Z.to_string (mod_phi conj))
+        (String.concat "," (List.map Z.to_string out_mods));
+      [%expect {| input mod=4 outputs=[12] |}]
+    ;;
+
+    let%expect_test "branches explored per instance" =
+      let count name conjs atoms =
+        let n = gauss_qe conjs atoms |> List.of_seq |> List.length in
+        Format.printf "%s=%d@." name n
+      in
+      (* One pivot equality: no slack, one branch. *)
+      count
+        "one_eq"
+        [ constr Eq (poly [ Var "x", 2 ]) 6 ]
+        [ Ir.Var "x" ];
+      (* Pivot coeff 2, mod(phi) = 3 via one divisibility: 2*3 = 6 guesses. *)
+      count
+        "coeff2_mod3"
+        [ constr Leq (poly [ Var "x", 2 ]) 0; constr (Div (Z.of_int 3)) (poly [ Var "z", 1 ]) 0 ]
+        [ Ir.Var "x" ];
+      (* Two input equalities: one branch, Remark 8. *)
+      count
+        "two_input_eqs"
+        [ constr Eq (poly [ Var "x", 1 ]) 1; constr Eq (poly [ Var "y", 1 ]) 2 ]
+        [ Ir.Var "x"; Ir.Var "y" ];
+      [%expect {|
+        one_eq=1
+        coeff2_mod3=6
+        two_input_eqs=1
         |}]
     ;;
   end)
