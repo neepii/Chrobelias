@@ -2,8 +2,9 @@ Differential test against z3 (LIA): answer and model of --qelim and --free-elim
 on random small systems, with the free-variable elimination off (--qelim keeps
 the free variables) and on (--free-elim projects them too).
 
-  $ gen=$(python ../../benchmarks/gen-gaussqe-benchmarks.py --vars 3 -n 10 -b 1 --max 30 --min -30 --maxcoeff 10 --mincoeff -10)
+  $ gen=$(python3 ../../benchmarks/gen-gaussqe-benchmarks.py --vars 3 -n 10 -b 1 --max 30 --min -30 --maxcoeff 10 --mincoeff -10)
   $ seed=$(printf '%s\n' "$gen" | sed -n 's/^Seed: //p')
+  $ [ -d gaussqe_benchmarks ] || { echo "generator produced no gaussqe_benchmarks directory (seed $seed)"; exit 1; }
   $ model() { awk '/define-fun/ {name=$2; getline; val=$0; gsub(/[() ]/,"",val); print name"="val}' | sort; }
   $ fail=0
   $ for file in gaussqe_benchmarks/*; do
