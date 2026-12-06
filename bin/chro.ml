@@ -619,6 +619,7 @@ let with_model (model : Model.t) ast =
       in
       Ast.land_ [ ast'; ast ])
     model
+;;
 
 let rec qelim_bound_exceeded ir =
   let exceeds atoms body =

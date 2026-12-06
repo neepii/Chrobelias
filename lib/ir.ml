@@ -1353,7 +1353,6 @@ let%expect_test "pin_unconstrained_vars" =
   ()
 ;;
 
-
 let slack_prefix = "_slack_"
 
 let bound_ok (atoms : atom list) (ast : t) (bound : Z.t) : bool =
@@ -1407,7 +1406,6 @@ let split_non_linear_parts ir : atom list * atom list =
   let lin = Set.to_list (Set.diff var_vars pow_vars) |> List.map var in
   nonlin, lin
 ;;
-
 
 (** Habermehl's 2024 monotonicity simplification  *)
 let simpl_monotonicty e ir =

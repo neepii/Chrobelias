@@ -63,13 +63,16 @@ let poly_of_ir (p : Ir.polynom) : poly =
 (* [None] when a [Mod] term occurs: it has no [Ir.atom], so the constraint
    cannot leave this module. Unreachable until T6. *)
 let poly_to_ir (p : poly) : Ir.polynom option =
-  Map.fold p ~init:(Some Map.empty : Ir.polynom option) ~f:(fun ~key ~data acc ->
-    match acc with
-    | None -> None
-    | Some acc ->
-      (match atom_of_param key with
-       | None -> None
-       | Some atom -> Some (Map.set acc ~key:atom ~data)))
+  Map.fold
+    p
+    ~init:(Some Map.empty : Ir.polynom option)
+    ~f:(fun ~key ~data acc ->
+      match acc with
+      | None -> None
+      | Some acc ->
+        (match atom_of_param key with
+         | None -> None
+         | Some atom -> Some (Map.set acc ~key:atom ~data)))
 ;;
 
 let constr_of_ir : Ir.t -> constr option = function
@@ -114,9 +117,9 @@ let values_of_subst (subst : (string, Z.t) Map.t) : values =
 let mod_phi (conj : constr list) =
   List.fold_left
     (fun acc constr ->
-      match constr.rel with
-      | Div d -> Z.lcm acc d
-      | _ -> acc)
+       match constr.rel with
+       | Div d -> Z.lcm acc d
+       | _ -> acc)
     Z.one
     conj
 ;;
@@ -152,11 +155,11 @@ let residue_var varname conj =
   let ok =
     List.for_all
       (fun constr ->
-        match constr.rel with
-        | Div _ ->
-          if not (Z.equal (coeff_of_var varname constr.poly) Z.zero) then appears := true;
-          true
-        | _ -> Z.equal (coeff_of_var varname constr.poly) Z.zero)
+         match constr.rel with
+         | Div _ ->
+           if not (Z.equal (coeff_of_var varname constr.poly) Z.zero) then appears := true;
+           true
+         | _ -> Z.equal (coeff_of_var varname constr.poly) Z.zero)
       conj
   in
   ok && !appears
@@ -194,7 +197,7 @@ let divide_constr d (constr : constr) : constr option =
   in
   if
     (not modulus_ok)
-    || not (exact constr.rhs)
+    || (not (exact constr.rhs))
     || Map.exists ~f:(fun x -> not (exact x)) constr.poly
   then None
   else
@@ -224,13 +227,16 @@ let vigorous_subst varname coeff (tau_poly, tau_const) (constr : constr) =
   | Some b ->
     let factor = Z.div b coeff in
     let poly' =
-      Map.fold tau_poly ~init:(Map.remove constr.poly (Var varname)) ~f:(fun ~key ~data acc ->
-        let d = Z.(data * -factor) in
-        match Map.find acc key with
-        | None -> if Z.equal d Z.zero then acc else Map.set acc ~key ~data:d
-        | Some e ->
-          let s = Z.(e + d) in
-          if Z.equal s Z.zero then Map.remove acc key else Map.set acc ~key ~data:s)
+      Map.fold
+        tau_poly
+        ~init:(Map.remove constr.poly (Var varname))
+        ~f:(fun ~key ~data acc ->
+          let d = Z.(data * -factor) in
+          match Map.find acc key with
+          | None -> if Z.equal d Z.zero then acc else Map.set acc ~key ~data:d
+          | Some e ->
+            let s = Z.(e + d) in
+            if Z.equal s Z.zero then Map.remove acc key else Map.set acc ~key ~data:s)
     in
     { constr with poly = poly'; rhs = Z.(constr.rhs - (factor * tau_const)) }
 ;;
@@ -253,11 +259,8 @@ type origin =
   | Input_eq
   | Slack_eq
   | Derived
-;;
 
-let divide_tagged_system d (conj : (origin * constr) list)
-  : (origin * constr) list
-  =
+let divide_tagged_system d (conj : (origin * constr) list) : (origin * constr) list =
   let d = Z.abs d in
   if Z.equal d Z.one
   then conj
@@ -316,9 +319,7 @@ let eliminate_one_var conj varname subst p l =
     let conj =
       conj
       |> List.map (fun (o, constr) ->
-        ( o
-        , multiply_constr coeff constr
-          |> vigorous_subst var coeff (tau, const) ))
+        o, multiply_constr coeff constr |> vigorous_subst var coeff (tau, const))
       |> divide_tagged_system p
       |> fun x -> (Derived, { rel = Div (Z.abs coeff); poly = tau; rhs = const }) :: x
     in
@@ -327,10 +328,13 @@ let eliminate_one_var conj varname subst p l =
 
 let subst_constr subst (constr : constr) : constr =
   let poly', rhs' =
-    Map.fold subst ~init:(constr.poly, constr.rhs) ~f:(fun ~key ~data (acc_poly, acc_rhs) ->
-      match Map.find acc_poly (Var key) with
-      | None -> acc_poly, acc_rhs
-      | Some coeff -> Map.remove acc_poly (Var key), Z.(acc_rhs - (coeff * data)))
+    Map.fold
+      subst
+      ~init:(constr.poly, constr.rhs)
+      ~f:(fun ~key ~data (acc_poly, acc_rhs) ->
+        match Map.find acc_poly (Var key) with
+        | None -> acc_poly, acc_rhs
+        | Some coeff -> Map.remove acc_poly (Var key), Z.(acc_rhs - (coeff * data)))
   in
   { constr with poly = poly'; rhs = rhs' }
 ;;
@@ -393,24 +397,27 @@ let eval_ground_system (subst : values) (conj : constr list) : bool option =
 ;;
 
 let is_linear_system (conj : constr list) =
-  List.for_all (fun constr -> match constr.rel with Div _ -> false | _ -> true) conj
+  List.for_all
+    (fun constr ->
+       match constr.rel with
+       | Div _ -> false
+       | _ -> true)
+    conj
 ;;
 
 (* Every branch carries the record of the eliminations that produced it. *)
-let gauss_qe (conj_list : constr list) (elim_vars : atom list)
-  : witness Seq.t
-  =
+let gauss_qe (conj_list : constr list) (elim_vars : atom list) : witness Seq.t =
   let open NondeterministicMonad in
   let introduce_slacks conjs =
     let gensym = Utils.gensym in
     List.map
       (fun (constr : constr) ->
-        match constr.rel with
-        | Leq ->
-          let y = gensym ~prefix:slack_prefix () in
-          let poly = Map.set constr.poly ~key:(Var y) ~data:Z.one in
-          Slack_eq, { rel = Eq; poly; rhs = constr.rhs }
-        | _ -> Input_eq, constr)
+         match constr.rel with
+         | Leq ->
+           let y = gensym ~prefix:slack_prefix () in
+           let poly = Map.set constr.poly ~key:(Var y) ~data:Z.one in
+           Slack_eq, { rel = Eq; poly; rhs = constr.rhs }
+         | _ -> Input_eq, constr)
       conjs
   in
   let conj_list = introduce_slacks conj_list in
@@ -434,23 +441,19 @@ let gauss_qe (conj_list : constr list) (elim_vars : atom list)
   let branch =
     List.map
       (fun (constr : constr) ->
-        match constr.rel with
-        | Eq ->
-          (match
-             slack_vars_in_poly constr.poly
-             |> List.find_opt (fun x -> not (Map.mem subst x))
-           with
-           | Some varname ->
-             let poly' = Map.remove constr.poly (Var varname) in
-             if Z.gt (coeff_of_var varname constr.poly) Z.zero
-             then { rel = Leq; poly = poly'; rhs = constr.rhs }
-             else
-               { rel = Leq
-               ; poly = Map.map poly' ~f:Z.neg
-               ; rhs = Z.neg constr.rhs
-               }
-           | None -> constr)
-        | _ -> constr)
+         match constr.rel with
+         | Eq ->
+           (match
+              slack_vars_in_poly constr.poly
+              |> List.find_opt (fun x -> not (Map.mem subst x))
+            with
+            | Some varname ->
+              let poly' = Map.remove constr.poly (Var varname) in
+              if Z.gt (coeff_of_var varname constr.poly) Z.zero
+              then { rel = Leq; poly = poly'; rhs = constr.rhs }
+              else { rel = Leq; poly = Map.map poly' ~f:Z.neg; rhs = Z.neg constr.rhs }
+            | None -> constr)
+         | _ -> constr)
       branch
   in
   let branch = List.map (subst_constr subst) branch in
@@ -475,19 +478,14 @@ let gauss_qe (conj_list : constr list) (elim_vars : atom list)
   return { pivots; slacks = subst; residues = env; conj }
 ;;
 
-let gauss_qe_on_linear (conjs : constr list) (elim_vars : atom list)
-  : witness Seq.t
-  =
+let gauss_qe_on_linear (conjs : constr list) (elim_vars : atom list) : witness Seq.t =
   if is_linear_system conjs
   then gauss_qe conjs elim_vars
-  else
-    Seq.return { pivots = []; slacks = Map.empty; residues = Map.empty; conj = conjs }
+  else Seq.return { pivots = []; slacks = Map.empty; residues = Map.empty; conj = conjs }
 ;;
 
 let gauss_qe_branches (conjs : constr list) (elim_vars : atom list) =
-  Seq.map
-    (fun (w : witness) -> w.conj)
-    (gauss_qe_on_linear conjs elim_vars)
+  Seq.map (fun (w : witness) -> w.conj) (gauss_qe_on_linear conjs elim_vars)
 ;;
 
 let conjuncts_of = function
@@ -567,15 +565,15 @@ let simpl_quantifiers ir =
       let keep_atoms = List.filter (fun a -> List.mem a nonlin) atoms in
       if elim_atoms = []
       then exists atoms (aux x)
-      else
-        (match conjuncts_of x with
-         | Some conjs ->
-           (match constrs_of_ir conjs with
-            | Some conjs when is_linear_system conjs ->
-              let dnf = eliminate_existence_quantifier (Exists (elim_atoms, x)) in
-              if keep_atoms = [] then dnf else exists keep_atoms dnf
-            | Some _ | None -> exists atoms (aux x))
-         | None -> exists atoms (aux x))
+      else (
+        match conjuncts_of x with
+        | Some conjs ->
+          (match constrs_of_ir conjs with
+           | Some conjs when is_linear_system conjs ->
+             let dnf = eliminate_existence_quantifier (Exists (elim_atoms, x)) in
+             if keep_atoms = [] then dnf else exists keep_atoms dnf
+           | Some _ | None -> exists atoms (aux x))
+        | None -> exists atoms (aux x))
     | Lnot x -> lnot (aux x)
     | Land x -> land_ (List.map aux x)
     | Lor x -> lor_ (List.map aux x)
@@ -670,7 +668,12 @@ let%test_module "gaussqe (Ilep)" =
         (Format.pp_print_list
            ~pp_sep:(fun fmt () -> Format.fprintf fmt " + ")
            (fun fmt (key, coeff) ->
-              let name = match key with Var s -> s | Pow2 s -> "2^" ^ s | Mod (a, b) -> a ^ "%2^" ^ b in
+              let name =
+                match key with
+                | Var s -> s
+                | Pow2 s -> "2^" ^ s
+                | Mod (a, b) -> a ^ "%2^" ^ b
+              in
               Format.fprintf fmt "%s*%s" (Z.to_string coeff) name))
         (Map.to_alist p)
     ;;
@@ -724,7 +727,8 @@ let%test_module "gaussqe (Ilep)" =
                (Z.to_string const)
            | None -> Format.printf "None@.")
         ph;
-      [%expect {|
+      [%expect
+        {|
         coeff=1 tau=(2*x) const=1
         coeff=2 tau=(1*x + 1*z) const=3
         coeff=1 tau=(2*z) const=3
@@ -763,12 +767,11 @@ let%test_module "gaussqe (Ilep)" =
            (Z.of_int 2)
            (constr (Div (Z.of_int 4)) (poly [ Var "z", 2 ]) (-6)));
       (* (4x - 6 = 0) / 2 *)
-      show_opt
-        (divide_constr (Z.of_int 2) (constr Eq (poly [ Var "x", 4 ]) (-6)));
+      show_opt (divide_constr (Z.of_int 2) (constr Eq (poly [ Var "x", 4 ]) (-6)));
       (* (4x - 6 = 0) / 3 : not exact, so nothing is divided *)
-      show_opt
-        (divide_constr (Z.of_int 3) (constr Eq (poly [ Var "x", 4 ]) (-6)));
-      [%expect {|
+      show_opt (divide_constr (Z.of_int 3) (constr Eq (poly [ Var "x", 4 ]) (-6)));
+      [%expect
+        {|
         (1z =(mod 2) -3)
         (2x = -3)
         None
@@ -835,7 +838,10 @@ let%test_module "gaussqe (Ilep)" =
               [ Ir.Var "x0"; Ir.Var "x1" ]
               (land_
                  [ Rel (Eq, irpoly [ Ir.Var "x0", 2; Ir.Var "x1", 3 ], Z.of_int 1)
-                 ; Rel (Eq, irpoly [ Ir.Var "x0", 5; Ir.Var "x1", 7; Ir.Var "z", -1 ], Z.zero)
+                 ; Rel
+                     ( Eq
+                     , irpoly [ Ir.Var "x0", 5; Ir.Var "x1", 7; Ir.Var "z", -1 ]
+                     , Z.zero )
                  ])));
       [%expect {| true |}]
     ;;
@@ -871,7 +877,9 @@ let%test_module "gaussqe (Ilep)" =
     ;;
 
     let%expect_test "eval_ground" =
-      let subst = values_of_subst (Map.of_alist_exn [ "x", Z.of_int 3; "y", Z.of_int (-1) ]) in
+      let subst =
+        values_of_subst (Map.of_alist_exn [ "x", Z.of_int 3; "y", Z.of_int (-1) ])
+      in
       let decide constr =
         match eval_constr subst constr with
         | Some true -> "true"
@@ -899,7 +907,8 @@ let%test_module "gaussqe (Ilep)" =
         ]
       in
       List.iteri (fun i c -> Format.printf "case %d: %s@." (i + 1) (decide c)) cases;
-      [%expect {|
+      [%expect
+        {|
         case 1: true
         case 2: false
         case 3: true
@@ -928,8 +937,7 @@ let%test_module "gaussqe (Ilep)" =
       let ir, ws =
         match constrs_of_ir conjs_ir with
         | None -> land_ conjs_ir, []
-        | Some conv ->
-          eliminate_linear_atoms_with_witnesses conv [ Ir.Var "x" ]
+        | Some conv -> eliminate_linear_atoms_with_witnesses conv [ Ir.Var "x" ]
       in
       Format.printf "%a@.witnesses=%d@." pp ir (List.length ws);
       List.iter
@@ -941,7 +949,8 @@ let%test_module "gaussqe (Ilep)" =
              (Map.length w.residues)
              (List.length w.conj))
         ws;
-      [%expect {|
+      [%expect
+        {|
         ((2x + -1y = 3) & ((1x = 0) | (1pow2(z) <= 1)))
         witnesses=0
         |}]
@@ -950,9 +959,9 @@ let%test_module "gaussqe (Ilep)" =
     let%expect_test "Remark 8: one input equality beats several slack equalities" =
       (* Remark 8: the pivot is the input equality, not a slack one. *)
       let conj =
-        [ (Input_eq, constr Eq (poly [ Var "x", 1 ]) 0)
-        ; (Slack_eq, constr Eq (poly [ Var "x", 1; Var "_slack_1", 1 ]) 1)
-        ; (Slack_eq, constr Eq (poly [ Var "x", 1; Var "_slack_2", 1 ]) 2)
+        [ Input_eq, constr Eq (poly [ Var "x", 1 ]) 0
+        ; Slack_eq, constr Eq (poly [ Var "x", 1; Var "_slack_1", 1 ]) 1
+        ; Slack_eq, constr Eq (poly [ Var "x", 1; Var "_slack_2", 1 ]) 2
         ]
       in
       let branches =
@@ -972,7 +981,8 @@ let%test_module "gaussqe (Ilep)" =
                p.tau
                (Z.to_string p.rhs))
         branches;
-      [%expect {|
+      [%expect
+        {|
         branches=1
         pivot var=x coeff=1 tau=[] rhs=0
         |}]
@@ -992,9 +1002,7 @@ let%test_module "gaussqe (Ilep)" =
           (fun pair -> input_eq pair :: lower_bound pair :: upper_bounds pair)
           vars
       in
-      let branches =
-        gauss_qe_branches conjs atoms |> List.of_seq
-      in
+      let branches = gauss_qe_branches conjs atoms |> List.of_seq in
       Format.printf "branches=%d@." (List.length branches);
       [%expect {| branches=1 |}]
     ;;
@@ -1005,7 +1013,7 @@ let%test_module "gaussqe (Ilep)" =
       let conj =
         [ ( Slack_eq
           , constr Eq (poly [ Var "x", 1; Var "_slack_1", 1; Var "_slack_2", 1 ]) 0 )
-        ; (Input_eq, constr (Div (Z.of_int 2)) (poly [ Var "z", 1 ]) 0)
+        ; Input_eq, constr (Div (Z.of_int 2)) (poly [ Var "z", 1 ]) 0
         ]
       in
       let subst = Map.of_alist_exn [ "_slack_1", Z.of_int 5 ] in
@@ -1020,7 +1028,8 @@ let%test_module "gaussqe (Ilep)" =
              (Z.to_string (Map.find_exn subst "_slack_1"))
              (Z.to_string (Map.find_exn subst "_slack_2")))
         branches;
-      [%expect {|
+      [%expect
+        {|
         branches=2
         _slack_1=5 _slack_2=0
         _slack_1=5 _slack_2=1
@@ -1038,7 +1047,8 @@ let%test_module "gaussqe (Ilep)" =
         ]
       in
       let vals =
-        gauss_qe conj [ Ir.Var "x" ] |> List.of_seq
+        gauss_qe conj [ Ir.Var "x" ]
+        |> List.of_seq
         |> List.map (fun (w : witness) ->
           match Map.to_alist w.slacks with
           | [ (_, v) ] -> v
@@ -1051,7 +1061,8 @@ let%test_module "gaussqe (Ilep)" =
         (Z.to_string (List.hd vals))
         (Z.to_string (List.hd (List.rev vals)));
       Format.printf "values=%s@." (String.concat "," (List.map Z.to_string vals));
-      [%expect {|
+      [%expect
+        {|
         count=12 min=0 max=11
         values=0,1,2,3,4,5,6,7,8,9,10,11
         |}]
@@ -1064,7 +1075,8 @@ let%test_module "gaussqe (Ilep)" =
         ]
       in
       let out_mods =
-        gauss_qe conj [ Ir.Var "x" ] |> List.of_seq
+        gauss_qe conj [ Ir.Var "x" ]
+        |> List.of_seq
         |> List.map (fun (w : witness) -> mod_phi w.conj)
         |> List.sort_uniq Z.compare
       in
@@ -1081,21 +1093,21 @@ let%test_module "gaussqe (Ilep)" =
         Format.printf "%s=%d@." name n
       in
       (* One pivot equality: no slack, one branch. *)
-      count
-        "one_eq"
-        [ constr Eq (poly [ Var "x", 2 ]) 6 ]
-        [ Ir.Var "x" ];
+      count "one_eq" [ constr Eq (poly [ Var "x", 2 ]) 6 ] [ Ir.Var "x" ];
       (* Pivot coeff 2, mod(phi) = 3 via one divisibility: 2*3 = 6 guesses. *)
       count
         "coeff2_mod3"
-        [ constr Leq (poly [ Var "x", 2 ]) 0; constr (Div (Z.of_int 3)) (poly [ Var "z", 1 ]) 0 ]
+        [ constr Leq (poly [ Var "x", 2 ]) 0
+        ; constr (Div (Z.of_int 3)) (poly [ Var "z", 1 ]) 0
+        ]
         [ Ir.Var "x" ];
       (* Two input equalities: one branch, Remark 8. *)
       count
         "two_input_eqs"
         [ constr Eq (poly [ Var "x", 1 ]) 1; constr Eq (poly [ Var "y", 1 ]) 2 ]
         [ Ir.Var "x"; Ir.Var "y" ];
-      [%expect {|
+      [%expect
+        {|
         one_eq=1
         coeff2_mod3=6
         two_input_eqs=1
