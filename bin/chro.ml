@@ -621,18 +621,38 @@ let with_model (model : Model.t) ast =
     model
 ;;
 
+(* [-bqelim] is a pre-check. The elimination branches once per guessed value
+   and its search is doubly exponential in the worst case, so the bound is
+   compared with the system before anything is eliminated -- running the
+   search and counting afterwards would only pay the cost it exists to
+   prevent. The estimate is [(conjuncts) ^ (eliminated variables)] per
+   elimination site. *)
 let rec qelim_bound_exceeded ir =
   let exceeds atoms body =
-    let _, lin = Ir.split_non_linear_parts body in
-    let elim_atoms = List.filter (fun a -> List.mem a lin) atoms in
+    let _, elim = Ir.split_non_eliminatable_parts body in
+    let elim_atoms = List.filter (fun a -> List.mem a elim) atoms in
     match elim_atoms with
     | [] -> false
     | _ -> not (Ir.bound_ok elim_atoms body config.bound_quantifier_elim)
   in
   match ir with
   | Ir.Exists (atoms, body) -> exceeds atoms body || qelim_bound_exceeded body
-  | Ir.Lnot body -> qelim_bound_exceeded body
+  | Ir.Land conjs when config.simpl_free_vars ->
+    let body = Ir.land_ conjs in
+    (* [--free-elim] eliminates the free variables that occur only linearly,
+       one [Land] at a time, so the bound covers those sites too. It only does
+       so when every conjunct is a relational atom without a divisor. *)
+    let site =
+      List.for_all
+        (function
+          | Ir.Rel (Div _, _, _) -> false
+          | Ir.Rel _ -> true
+          | _ -> false)
+        conjs
+    in
+    (site && exceeds (Ilep.linear_fv body) body) || List.exists qelim_bound_exceeded conjs
   | Ir.Land irs -> List.exists qelim_bound_exceeded irs
+  | Ir.Lnot body -> qelim_bound_exceeded body
   | Ir.Lor irs -> List.exists qelim_bound_exceeded irs
   | _ -> false
 ;;
@@ -698,27 +718,27 @@ let recover_model_opt (model : Model.t) (witnesses : Ilep.witness list) : Model.
          (match recover_witness_values ~model:from_model subst w with
           | None -> try_witnesses tl
           | Some values ->
-            (* [subst] carries names the model must not mention: the slacks are
-               the solver's own genesym'd variables. *)
+            (* [values] carries the pivots only. A variable of lines 19-21 is a
+               residue, not a pivot, so without its residue it would keep the
+               default [construct_model] assigns. Residues come first, so a
+               pivot value wins over a residue of the same name. [subst]
+               carries names the model must not mention: the slacks are the
+               solver's own genesym'd variables. *)
+            let values =
+              List.filter
+                (fun (var, _) ->
+                   (not (String.starts_with ~prefix:Ir.slack_prefix var))
+                   && not (is_internal var))
+                (Map.to_alist w.residues @ values)
+            in
             Some
               (List.fold_left
                  (fun acc (var, value) -> Map.set acc ~key:var ~data:(`Int value))
                  model
-                 (List.filter
-                    (fun (var, _) ->
-                       (not (String.starts_with ~prefix:Ir.slack_prefix var))
-                       && not (is_internal var))
-                    values)))
+                 values))
        | Some false | None -> try_witnesses tl)
   in
   try_witnesses witnesses
-;;
-
-(* The solver path always has a model for the variables that survived the
-   elimination, so it keeps that model when no witness fits; the eliminated
-   variables then keep the defaults [construct_model] assigns. *)
-let recover_model model witnesses =
-  Option.value (recover_model_opt model witnesses) ~default:model
 ;;
 
 let rec check_sat ?(verbose = false) (tys : Model.tys) ast : rez =
@@ -744,7 +764,9 @@ let rec check_sat ?(verbose = false) (tys : Model.tys) ast : rez =
       let ir = ir |> Ir.simpl |> Ir.simpl_ineq in
       let e, ir = if config.simpl_mono then Ir.simpl_monotonicty e ir else e, ir in
       let ir = if config.simpl_alpha then Simpl_alpha.simplify ir else ir in
-      if config.simpl_quantifier_elim && qelim_bound_exceeded ir
+      if
+        (config.simpl_quantifier_elim || config.simpl_free_vars)
+        && qelim_bound_exceeded ir
       then (
         unknown_reason := "qelim bound";
         unknown ast e)
@@ -759,8 +781,13 @@ let rec check_sat ?(verbose = false) (tys : Model.tys) ast : rez =
         match ir with
         | Lib.Ir.True ->
           (match recover_model_opt Map.empty witnesses with
-           | None -> sat "simpl" ast ~env:e
-           | Some model -> sat "simpl" ast ~env:e ~get_model:(fun _ -> Result.Ok model))
+           | Some model -> sat "simpl" ast ~env:e ~get_model:(fun _ -> Result.Ok model)
+           | None when witnesses = [] -> sat "simpl" ast ~env:e
+           | None ->
+             (* No witness fits, so the eliminated variables would keep the
+                defaults; the answer is undecided, not sat with a wrong model. *)
+             unknown_reason := "model";
+             unknown ast e)
         | Lnot True -> unsat "simpl" ast
         | _ ->
           if config.dump_simpl then Format.printf "%a\n%!" Ir.pp_smtlib2 ir;
@@ -768,12 +795,26 @@ let rec check_sat ?(verbose = false) (tys : Model.tys) ast : rez =
           trace_log "Starting NFA Solver ...\n%!";
           (match Solver.check_sat ir with
            | `Sat get_model ->
-             let get_model tys =
-               match get_model tys with
-               | Result.Error _ as error -> error
-               | Result.Ok model -> Result.Ok (recover_model model witnesses)
+             let recovered () =
+               if witnesses = []
+               then `Fallback
+               else (
+                 match get_model tys with
+                 | Result.Error _ -> `Fallback
+                 | Result.Ok model ->
+                   (match recover_model_opt model witnesses with
+                    | Some model -> `Model model
+                    | None -> `No_witness))
              in
-             sat "nfa" ast ~env:e ~get_model
+             (match
+                try recovered () with
+                | Too_long_model | Solver.Too_long_model | Nfa.Too_big_nfa -> `Fallback
+              with
+              | `Model model -> sat "nfa" ast ~env:e ~get_model:(fun _ -> Result.Ok model)
+              | `No_witness ->
+                unknown_reason := "model";
+                unknown ast e
+              | `Fallback -> sat "nfa" ast ~env:e ~get_model)
            | `Unsat -> unsat "nfa" ast
            | `Unknown _ir -> unknown ast e)
       end

@@ -13,7 +13,7 @@ import os
 
 
 def generate_gl_matrix(n, min_coeff, max_coeff):
-    """Generates an n x n unimodular matrix (det = +/- 1) using LU style."""
+    """Generates an n x n unimodular matrix (det = +/- 1) using LU style. Then scale coefficents of first row to make determinant distinct from -1 and 1"""
     L = [[0] * n for _ in range(n)]
     U = [[0] * n for _ in range(n)]
 
@@ -29,6 +29,11 @@ def generate_gl_matrix(n, min_coeff, max_coeff):
     for i in range(n):
         for j in range(n):
             A[i][j] = sum(L[i][k] * U[k][j] for k in range(n))
+
+    abs_det = randint(min_coeff, max_coeff)
+    if abs_det != 0:
+        for i in range(n):
+            A[i][0] = A[i][0] * abs_det
 
     return A
 
@@ -84,7 +89,7 @@ def generate_smt2(args, filename, is_sat):
 
         rel_sign = choice(["=", "<="])
 
-        lines.append(f"    (= {left_side} {right_side})")
+        lines.append(f"    ({rel_sign} {left_side} {right_side})")
 
     if not is_sat:
         lines.append(f"    (= {var_names[0]} 0)")
@@ -126,7 +131,7 @@ def main():
         "--mincoeff", type=int, required=True, help="Min value possible for coefficents"
     )
     parser.add_argument(
-        "--seed", type=str, required=False, default=int(time() * 1000), help="seed"
+        "--seed", type=int, required=False, default=int(time()), help="seed"
     )
 
     args = parser.parse_args()

@@ -560,9 +560,9 @@ let eliminate_linear_atoms_with_witnesses (conjs : constr list) (atoms : atom li
 let simpl_quantifiers ir =
   let rec aux = function
     | Exists (atoms, x) ->
-      let nonlin, lin = split_non_linear_parts x in
-      let elim_atoms = List.filter (fun a -> List.mem a lin) atoms in
-      let keep_atoms = List.filter (fun a -> List.mem a nonlin) atoms in
+      let non_elim, elim = split_non_eliminatable_parts x in
+      let elim_atoms = List.filter (fun a -> List.mem a elim) atoms in
+      let keep_atoms = List.filter (fun a -> List.mem a non_elim) atoms in
       if elim_atoms = []
       then exists atoms (aux x)
       else (
@@ -583,9 +583,9 @@ let simpl_quantifiers ir =
 ;;
 
 let linear_fv ir =
-  let _, lin = split_non_linear_parts ir in
+  let _, elim = split_non_eliminatable_parts ir in
   let free = collect_free ir in
-  List.filter (fun a -> Set.mem free a) lin
+  List.filter (fun a -> Set.mem free a) elim
 ;;
 
 let eliminate_free_vars (ir : t) =
@@ -616,9 +616,9 @@ let simpl_free_vars ir = eliminate_free_vars (simpl_quantifiers ir)
 let simpl_quantifiers_with_witnesses (ir : t) : t * witness list =
   match ir with
   | Exists (atoms, x) ->
-    let nonlin, lin = split_non_linear_parts x in
-    let elim_atoms = List.filter (fun a -> List.mem a lin) atoms in
-    let keep_atoms = List.filter (fun a -> List.mem a nonlin) atoms in
+    let non_elim, elim = split_non_eliminatable_parts x in
+    let elim_atoms = List.filter (fun a -> List.mem a elim) atoms in
+    let keep_atoms = List.filter (fun a -> List.mem a non_elim) atoms in
     (match elim_atoms, conjuncts_of x with
      | _ :: _, Some conjs ->
        (match constrs_of_ir conjs with

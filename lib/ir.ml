@@ -1389,22 +1389,31 @@ let bound_ok (atoms : atom list) (ast : t) (bound : Z.t) : bool =
   else pow_le base exp bound
 ;;
 
-let split_non_linear_parts ir : atom list * atom list =
-  let pow_vars, var_vars =
+let split_non_eliminatable_parts ir : atom list * atom list =
+  let pow_vars, neq_vars, var_vars =
     fold
-      (fun (pow_vars, var_vars) -> function
-         | Rel (_, poly, _) ->
-           Map.fold poly ~init:(pow_vars, var_vars) ~f:(fun ~key ~data (p, v) ->
-             match key with
-             | Pow2 x -> Set.add p x, v
-             | Var x -> p, Set.add v x)
-         | _ -> pow_vars, var_vars)
-      (Set.empty, Set.empty)
+      (fun (pow_vars, neq_vars, var_vars) -> function
+         | Rel (rel, poly, _) ->
+           Map.fold
+             poly
+             ~init:(pow_vars, neq_vars, var_vars)
+             ~f:(fun ~key ~data (p, n, v) ->
+               match key with
+               | Pow2 x -> Set.add p x, n, v
+               | Var x ->
+                 (match rel with
+                  | Neq -> p, Set.add n x, v
+                  | Eq | Leq | Div _ -> p, n, Set.add v x))
+         | _ -> pow_vars, neq_vars, var_vars)
+      (Set.empty, Set.empty, Set.empty)
       ir
   in
-  let nonlin = Set.to_list pow_vars |> List.map var in
-  let lin = Set.to_list (Set.diff var_vars pow_vars) |> List.map var in
-  nonlin, lin
+  let non_eliminatable = Set.union pow_vars neq_vars in
+  let non_eliminatable = Set.to_list non_eliminatable |> List.map var in
+  let eliminatable =
+    Set.to_list (Set.diff var_vars (Set.union pow_vars neq_vars)) |> List.map var
+  in
+  non_eliminatable, eliminatable
 ;;
 
 (** Habermehl's 2024 monotonicity simplification  *)
