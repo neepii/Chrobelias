@@ -621,12 +621,6 @@ let with_model (model : Model.t) ast =
     model
 ;;
 
-(* [-bqelim] is a pre-check. The elimination branches once per guessed value
-   and its search is doubly exponential in the worst case, so the bound is
-   compared with the system before anything is eliminated -- running the
-   search and counting afterwards would only pay the cost it exists to
-   prevent. The estimate is [(conjuncts) ^ (eliminated variables)] per
-   elimination site. *)
 let rec qelim_bound_exceeded ir =
   let exceeds atoms body =
     let _, elim = Ir.split_non_eliminatable_parts body in
@@ -639,9 +633,6 @@ let rec qelim_bound_exceeded ir =
   | Ir.Exists (atoms, body) -> exceeds atoms body || qelim_bound_exceeded body
   | Ir.Land conjs when config.simpl_free_vars ->
     let body = Ir.land_ conjs in
-    (* [--free-elim] eliminates the free variables that occur only linearly,
-       one [Land] at a time, so the bound covers those sites too. It only does
-       so when every conjunct is a relational atom without a divisor. *)
     let site =
       List.for_all
         (function
@@ -657,8 +648,6 @@ let rec qelim_bound_exceeded ir =
   | _ -> false
 ;;
 
-(* The integer bindings of a solver model, as [Ilep.eval_ground] and the pivot
-   recovery below read them. *)
 let model_subst (model : Model.t) : (string, Z.t) Map.t =
   Map.fold model ~init:Map.empty ~f:(fun ~key ~data acc ->
     match data with
@@ -666,13 +655,6 @@ let model_subst (model : Model.t) : (string, Z.t) Map.t =
     | `Str _ | `Bool _ -> acc)
 ;;
 
-(* The values of the pivots of [w], oldest last: a pivot's [tau] may mention
-   the variables eliminated after it, which are therefore recovered first.
-   [None] when the witness cannot explain [model]: [tau] is not ground under
-   [subst], a division is not exact, or a recovered value contradicts a binding
-   [model] already has -- the branch reached through the opaque parts of the
-   system then is not the one the model satisfies, and another witness is
-   tried. *)
 let recover_witness_values ~model subst (w : Ilep.witness) : (string * Z.t) list option =
   let rec loop subst values = function
     | [] -> Some (List.rev values)
@@ -693,13 +675,6 @@ let recover_witness_values ~model subst (w : Ilep.witness) : (string * Z.t) list
   loop subst [] (List.rev w.pivots)
 ;;
 
-(* Replace the values of the variables GaussQE eliminated by the ones the
-   pivots give on the branch [model] satisfies. The branch is selected by
-   evaluating its conjuncts on the model, its guessed slacks and residues; a
-   branch that cannot be decided, or whose pivots do not divide exactly, is
-   dropped together with its witness. [None] means no witness fits: the caller
-   must then answer without a model, not keep the defaults [construct_model]
-   assigns to the variables the elimination removed. *)
 let recover_model_opt (model : Model.t) (witnesses : Ilep.witness list) : Model.t option =
   let from_model = model_subst model in
   let rec try_witnesses = function
@@ -718,12 +693,6 @@ let recover_model_opt (model : Model.t) (witnesses : Ilep.witness list) : Model.
          (match recover_witness_values ~model:from_model subst w with
           | None -> try_witnesses tl
           | Some values ->
-            (* [values] carries the pivots only. A variable of lines 19-21 is a
-               residue, not a pivot, so without its residue it would keep the
-               default [construct_model] assigns. Residues come first, so a
-               pivot value wins over a residue of the same name. [subst]
-               carries names the model must not mention: the slacks are the
-               solver's own genesym'd variables. *)
             let values =
               List.filter
                 (fun (var, _) ->
@@ -784,8 +753,6 @@ let rec check_sat ?(verbose = false) (tys : Model.tys) ast : rez =
            | Some model -> sat "simpl" ast ~env:e ~get_model:(fun _ -> Result.Ok model)
            | None when witnesses = [] -> sat "simpl" ast ~env:e
            | None ->
-             (* No witness fits, so the eliminated variables would keep the
-                defaults; the answer is undecided, not sat with a wrong model. *)
              unknown_reason := "model";
              unknown ast e)
         | Lnot True -> unsat "simpl" ast
