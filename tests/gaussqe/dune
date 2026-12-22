@@ -1,0 +1,2 @@
+(cram
+ (deps %{bin:Chro} %{project_root}/benchmarks/gen-gaussqe-benchmarks.py))

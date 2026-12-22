@@ -128,7 +128,7 @@ let land_ = function
 ;;
 
 let lor_ = function
-  | [] -> true_
+  | [] -> Lnot True
   | [ ast ] -> ast
   | asts when List.exists (( = ) True) asts -> True
   | asts ->
@@ -776,6 +776,10 @@ let simpl ir =
       -> true_
     | Rel (Leq, term, c) when Map.length term = 0 && Z.(c >= zero) -> true_
     | Rel (Leq, term, c) when Map.length term = 0 && Z.(c < zero) -> false_
+    | Rel (Div m, term, c) when Map.for_all ~f:(fun v -> Z.(equal v zero)) term ->
+      if Z.(equal m zero)
+      then of_bool Z.(equal c zero)
+      else of_bool Z.(equal (Z.rem c m) zero)
     | Rel (Eq, term, c) when Map.length term = 1 ->
       let _, coeff = Map.min_elt_exn term in
       (match Z.(coeff = zero) with
@@ -1347,6 +1351,69 @@ let%expect_test "pin_unconstrained_vars" =
   show (eq (Map.singleton (var "x") (Z.of_int 3)) (Z.of_int 7));
   [%expect "(assert (= (* 3 x)  7) )  pinned: []"];
   ()
+;;
+
+let slack_prefix = "_slack_"
+
+let bound_ok (atoms : atom list) (ast : t) (bound : Z.t) : bool =
+  let pow_le base exp bound =
+    let rec aux acc b e =
+      if e = 0
+      then acc <= bound
+      else if acc > bound || b > bound
+      then false
+      else if e land 1 = 1
+      then (
+        let acc' = Z.mul acc b in
+        if acc' > bound then false else aux acc' b (e - 1))
+      else (
+        let b' = Z.mul b b in
+        if b' > bound then false else aux acc b' (e lsr 1))
+    in
+    aux Z.one base exp
+  in
+  let base =
+    Z.of_int
+      (match ast with
+       | Land xs -> List.length xs
+       | True -> 0
+       | _ -> 1)
+  in
+  let exp = List.length atoms in
+  if exp = 0
+  then Z.one <= bound
+  else if Z.sign base <= 0
+  then Z.zero <= bound
+  else if Z.(base <= one)
+  then Z.one <= bound
+  else pow_le base exp bound
+;;
+
+let split_non_eliminatable_parts ir : atom list * atom list =
+  let pow_vars, neq_vars, var_vars =
+    fold
+      (fun (pow_vars, neq_vars, var_vars) -> function
+         | Rel (rel, poly, _) ->
+           Map.fold
+             poly
+             ~init:(pow_vars, neq_vars, var_vars)
+             ~f:(fun ~key ~data (p, n, v) ->
+               match key with
+               | Pow2 x -> Set.add p x, n, v
+               | Var x ->
+                 (match rel with
+                  | Neq -> p, Set.add n x, v
+                  | Eq | Leq | Div _ -> p, n, Set.add v x))
+         | _ -> pow_vars, neq_vars, var_vars)
+      (Set.empty, Set.empty, Set.empty)
+      ir
+  in
+  let non_eliminatable = Set.union pow_vars neq_vars in
+  let non_eliminatable = Set.to_list non_eliminatable |> List.map var in
+  let eliminatable =
+    Set.to_list (Set.diff var_vars (Set.union pow_vars neq_vars)) |> List.map var
+  in
+  non_eliminatable, eliminatable
 ;;
 
 (** Habermehl's 2024 monotonicity simplification  *)

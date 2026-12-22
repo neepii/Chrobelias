@@ -696,6 +696,95 @@ let with_model (model : Model.t) ast =
     model
 ;;
 
+let rec qelim_bound_exceeded ir =
+  let exceeds atoms body =
+    let _, elim = Ir.split_non_eliminatable_parts body in
+    let elim_atoms = List.filter (fun a -> List.mem a elim) atoms in
+    match elim_atoms with
+    | [] -> false
+    | _ -> not (Ir.bound_ok elim_atoms body config.bound_quantifier_elim)
+  in
+  match ir with
+  | Ir.Exists (atoms, body) -> exceeds atoms body || qelim_bound_exceeded body
+  | Ir.Land conjs when config.simpl_free_vars ->
+    let body = Ir.land_ conjs in
+    let site =
+      List.for_all
+        (function
+          | Ir.Rel (Div _, _, _) -> false
+          | Ir.Rel _ -> true
+          | _ -> false)
+        conjs
+    in
+    (site && exceeds (Ilep.linear_fv body) body) || List.exists qelim_bound_exceeded conjs
+  | Ir.Land irs -> List.exists qelim_bound_exceeded irs
+  | Ir.Lnot body -> qelim_bound_exceeded body
+  | Ir.Lor irs -> List.exists qelim_bound_exceeded irs
+  | _ -> false
+;;
+
+let model_subst (model : Model.t) : (string, Z.t) Map.t =
+  Map.fold model ~init:Map.empty ~f:(fun ~key ~data acc ->
+    match data with
+    | `Int z -> Map.set acc ~key ~data:z
+    | `Str _ | `Bool _ -> acc)
+;;
+
+let recover_witness_values ~model subst (w : Ilep.witness) : (string * Z.t) list option =
+  let rec loop subst values = function
+    | [] -> Some (List.rev values)
+    | (p : Ilep.pivot) :: tl ->
+      (match Ilep.eval_poly (Ilep.values_of_subst subst) p.tau with
+       | None -> None
+       | Some tau ->
+         let free = Z.sub p.rhs tau in
+         if not (Z.equal (Z.rem free p.coeff) Z.zero)
+         then None
+         else (
+           let value = Z.div free p.coeff in
+           match Map.find model p.var with
+           | Some known when not (Z.equal known value) -> None
+           | Some _ | None ->
+             loop (Map.set subst ~key:p.var ~data:value) ((p.var, value) :: values) tl))
+  in
+  loop subst [] (List.rev w.pivots)
+;;
+
+let recover_model_opt (model : Model.t) (witnesses : Ilep.witness list) : Model.t option =
+  let from_model = model_subst model in
+  let rec try_witnesses = function
+    | [] -> None
+    | (w : Ilep.witness) :: tl ->
+      let subst =
+        let with_slacks =
+          Map.fold w.slacks ~init:from_model ~f:(fun ~key ~data acc ->
+            Map.set acc ~key ~data)
+        in
+        Map.fold w.residues ~init:with_slacks ~f:(fun ~key ~data acc ->
+          Map.set acc ~key ~data)
+      in
+      (match Ilep.eval_ground_system (Ilep.values_of_subst subst) w.conj with
+       | Some true ->
+         (match recover_witness_values ~model:from_model subst w with
+          | None -> try_witnesses tl
+          | Some values ->
+            let values =
+              List.filter
+                (fun (var, _) ->
+                   (not (String.starts_with ~prefix:Ir.slack_prefix var))
+                   && not (is_internal var))
+                (Map.to_alist w.residues @ values)
+            in
+            Some
+              (List.fold_left
+                 (fun acc (var, value) -> Map.set acc ~key:var ~data:(`Int value))
+                 model
+                 values))
+       | Some false | None -> try_witnesses tl)
+  in
+  try_witnesses witnesses
+;;
+
 let rec check_sat ?(verbose = false) (tys : Model.tys) ast : rez =
   let report_result2 s = report_result ~verbose s in
   (* What an unknown answer reports: the NFA Solver's rejection message or
@@ -715,20 +804,62 @@ let rec check_sat ?(verbose = false) (tys : Model.tys) ast : rez =
     Debug.trace "NFA" "Ast to NFA Solver: %a" Ast.pp_smtlib2 ast;
     match Me.ir_of_ast e ast with
     | Ok ir ->
+      if config.dump_ir then Format.printf "; translated IR\n%a\n%!" Ir.pp_smtlib2 ir;
       let ir = ir |> Ir.simpl |> Ir.simpl_ineq in
       let e, ir = if config.simpl_mono then Ir.simpl_monotonicty e ir else e, ir in
       let ir = if config.simpl_alpha then Simpl_alpha.simplify ir else ir in
-      (match ir with
-       | Lib.Ir.True -> sat "simpl" ast ~env:e
-       | Lnot True -> unsat "simpl" ast
-       | _ ->
-         if config.dump_simpl then Format.printf "%a\n%!" Ir.pp_smtlib2 ir;
-         if config.stop_after = `Simpl then exit 0;
-         trace_log "Starting NFA Solver ...\n%!";
-         (match Solver.check_sat ir with
-          | `Sat get_model -> sat "nfa" ast ~env:e ~get_model
-          | `Unsat -> unsat "nfa" ast
-          | `Unknown _ir -> unknown ast e))
+      if
+        (config.simpl_quantifier_elim || config.simpl_free_vars)
+        && qelim_bound_exceeded ir
+      then (
+        unknown_reason := "qelim bound";
+        unknown ast e)
+      else begin
+        let ir, witnesses =
+          if config.simpl_free_vars
+          then Ilep.simpl_free_vars_with_witnesses ir
+          else if config.simpl_quantifier_elim
+          then Ilep.simpl_quantifiers_with_witnesses ir
+          else ir, []
+        in
+        match ir with
+        | Lib.Ir.True ->
+          (match recover_model_opt Map.empty witnesses with
+           | Some model -> sat "simpl" ast ~env:e ~get_model:(fun _ -> Result.Ok model)
+           | None when witnesses = [] -> sat "simpl" ast ~env:e
+           | None ->
+             unknown_reason := "model";
+             unknown ast e)
+        | Lnot True -> unsat "simpl" ast
+        | _ ->
+          if config.dump_simpl then Format.printf "%a\n%!" Ir.pp_smtlib2 ir;
+          if config.stop_after = `Simpl then exit 0;
+          trace_log "Starting NFA Solver ...\n%!";
+          (match Solver.check_sat ir with
+           | `Sat get_model ->
+             let recovered () =
+               if witnesses = []
+               then `Fallback
+               else (
+                 match get_model tys with
+                 | Result.Error _ -> `Fallback
+                 | Result.Ok model ->
+                   (match recover_model_opt model witnesses with
+                    | Some model -> `Model model
+                    | None -> `No_witness))
+             in
+             (match
+                try recovered () with
+                | Too_long_model | Solver.Too_long_model | Nfa.Too_big_nfa -> `Fallback
+              with
+              | `Model model -> sat "nfa" ast ~env:e ~get_model:(fun _ -> Result.Ok model)
+              | `No_witness ->
+                unknown_reason := "model";
+                unknown ast e
+              | `Fallback -> sat "nfa" ast ~env:e ~get_model)
+           | `Unsat -> unsat "nfa" ast
+           | `Unknown _ir -> unknown ast e)
+      end
     | Error s ->
       trace_log "NFA Solver rejects the formula: %s\n%!" s;
       unknown_reason := Format.sprintf "(nfa) %s" s;
